@@ -1,6 +1,9 @@
 ﻿#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QTemporaryDir>
 
 #include <exception>
@@ -14,11 +17,13 @@
 #include "analysis/CompileCommandsLoader.hpp"
 #include "analysis/DeterministicAnalysisEngine.hpp"
 #include "analysis/ProjectFileDiscoverer.hpp"
+#include "analysis/Suppressions.hpp"
 #include "analysis/rules/RuleRegistry.hpp"
 #include "core/Diagnostic.hpp"
 #include "core/SettingsService.hpp"
 #include "reporting/HtmlReportExporter.hpp"
 #include "reporting/JsonReportExporter.hpp"
+#include "reporting/SarifReportExporter.hpp"
 #include "ui/DiagnosticsTableModel.hpp"
 
 namespace {
@@ -262,7 +267,7 @@ void testReportExportersWriteJsonAndHtml() {
 }
 
 void testDiagnosticsTableModelExposesDiagnosticData() {
-    DiagnosticsTableModel model;
+    opencodescan::DiagnosticsTableModel model;
 
     opencodescan::Diagnostic diagnostic;
     diagnostic.ruleId = QStringLiteral("OCS-TST");
@@ -290,6 +295,170 @@ void testDiagnosticsTableModelExposesDiagnosticData() {
     requireEqual(model.rowCount(), 0, "clearDiagnostics should remove all rows");
     require(model.diagnosticAt(0).ruleId.isEmpty(), "diagnosticAt for an invalid row should return a default diagnostic");
 }
+int countDiagnostics(const QVector<opencodescan::Diagnostic>& diagnostics, const QString& ruleId, const QString& fileFragment = {}) {
+    int count = 0;
+    for (const auto& diagnostic : diagnostics) {
+        if (diagnostic.ruleId == ruleId && diagnostic.filePath.contains(fileFragment)) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+void testInlineSuppressionsHonorNolintForms() {
+    const QStringList lines {
+        QStringLiteral("int a = 0; // NOLINT"),                                    // 1: all rules
+        QStringLiteral("int b = 0; // NOLINT(OCS-RULE-TODO, OCS-RULE-NULL-*)"),    // 2: listed rules + wildcard
+        QStringLiteral("// NOLINTNEXTLINE(OCS-RULE-STD-ENDL)"),                    // 3
+        QStringLiteral("int c = 0;"),                                              // 4: next-line target
+        QStringLiteral("int d = 0;"),                                              // 5: not suppressed
+        QStringLiteral("// NOLINTBEGIN(OCS-RULE-RAW-MEMORY)"),                     // 6
+        QStringLiteral("int e = 0;"),                                              // 7: inside block
+        QStringLiteral("// NOLINTEND(OCS-RULE-RAW-MEMORY)"),                       // 8
+        QStringLiteral("int f = 0;"),                                              // 9: after block
+        QStringLiteral("const char* s = \"NOLINT\";")                              // 10: string literal is not a comment
+    };
+    const opencodescan::InlineSuppressions suppressions(lines);
+
+    require(suppressions.isSuppressed(QStringLiteral("OCS-RULE-TODO"), 1), "Bare NOLINT should suppress any rule on its line");
+    require(suppressions.isSuppressed(QStringLiteral("OCS-RULE-TODO"), 2), "NOLINT(rule) should suppress the listed rule");
+    require(suppressions.isSuppressed(QStringLiteral("OCS-RULE-NULL-LITERAL"), 2), "NOLINT should support wildcard rule patterns");
+    require(!suppressions.isSuppressed(QStringLiteral("OCS-RULE-STD-ENDL"), 2), "NOLINT(rule) must not suppress unlisted rules");
+    require(suppressions.isSuppressed(QStringLiteral("OCS-RULE-STD-ENDL"), 3), "A comment-only NOLINTNEXTLINE should also cover its own line");
+    require(suppressions.isSuppressed(QStringLiteral("OCS-RULE-STD-ENDL"), 4), "NOLINTNEXTLINE should suppress the following line");
+    require(!suppressions.isSuppressed(QStringLiteral("OCS-RULE-STD-ENDL"), 5), "NOLINTNEXTLINE should not reach two lines down");
+    require(!suppressions.isSuppressed(QStringLiteral("OCS-RULE-TODO"), 4), "NOLINTNEXTLINE(rule) must not suppress other rules");
+    require(suppressions.isSuppressed(QStringLiteral("OCS-RULE-RAW-MEMORY"), 7), "NOLINTBEGIN/END should cover lines inside the block");
+    require(!suppressions.isSuppressed(QStringLiteral("OCS-RULE-RAW-MEMORY"), 9), "NOLINTEND should close the suppressed block");
+    require(!suppressions.isSuppressed(QStringLiteral("OCS-RULE-TODO"), 10), "NOLINT inside a string literal should be ignored");
+    require(!suppressions.isSuppressed(QStringLiteral("OCS-RULE-TODO"), 0), "Line 0 (file-level diagnostics) should never be suppressed");
+}
+
+void testIgnoreFileMatchesGlobsAndRuleScopes() {
+    const auto ignoreFile = opencodescan::IgnoreFile::parse(
+        QStringLiteral("C:/proj"),
+        QStringLiteral("# comment\n"
+                       "\n"
+                       "third_party/\n"
+                       "*.generated.cpp\n"
+                       "OCS-RULE-TODO: tests/**\n"
+                       "OCS-RULE-NULL-*: /legacy/old.cpp\r\n"));
+
+    requireEqual(ignoreFile.entryCount(), 4, "Comments and blank lines should not create entries");
+    require(ignoreFile.isSuppressed(QStringLiteral("OCS-RULE-TODO"), QStringLiteral("C:/proj/third_party/lib/a.cpp")), "Directory entries should cover nested files");
+    require(ignoreFile.isSuppressed(QStringLiteral("OCS-RULE-ANY"), QStringLiteral("C:/proj/src/x.generated.cpp")), "Patterns without a slash should match at any depth");
+    require(!ignoreFile.isSuppressed(QStringLiteral("OCS-RULE-ANY"), QStringLiteral("C:/proj/src/x.cpp")), "Unmatched files should not be suppressed");
+    require(ignoreFile.isSuppressed(QStringLiteral("OCS-RULE-TODO"), QStringLiteral("C:/proj/tests/unit/t.cpp")), "Rule-scoped entries should match their rule");
+    require(!ignoreFile.isSuppressed(QStringLiteral("OCS-RULE-NULL-LITERAL"), QStringLiteral("C:/proj/tests/unit/t.cpp")), "Rule-scoped entries should not match other rules");
+    require(ignoreFile.isSuppressed(QStringLiteral("OCS-RULE-NULL-LITERAL"), QStringLiteral("C:/proj/legacy/old.cpp")), "Rule wildcards and anchored paths should work");
+    require(!ignoreFile.isSuppressed(QStringLiteral("OCS-RULE-NULL-LITERAL"), QStringLiteral("C:/proj/src/legacy/old.cpp")), "Anchored paths should not match deeper directories");
+    require(!ignoreFile.isSuppressed(QStringLiteral("OCS-RULE-TODO"), QStringLiteral("C:/other/third_party/a.cpp")), "Files outside the project root should never be suppressed");
+}
+
+
+void testEngineAppliesInlineAndFileSuppressions() {
+    QTemporaryDir projectDir;
+    require(projectDir.isValid(), "Suppression fixture directory should exist");
+    QDir(projectDir.path()).mkpath(QStringLiteral("vendor"));
+    QDir(projectDir.path()).mkpath(QStringLiteral("legacy"));
+
+    createTextFile(projectDir.filePath(QStringLiteral("main.cpp")),
+                   "int* a = new int(1); // NOLINT\n"
+                   "// NOLINTNEXTLINE(OCS-RULE-NULL-LITERAL)\n"
+                   "int* b = NULL;\n"
+                   "int* c = NULL;\n");
+    createTextFile(projectDir.filePath(QStringLiteral("vendor/lib.cpp")), "int* v = NULL;\n");
+    createTextFile(projectDir.filePath(QStringLiteral("legacy/old.cpp")), "// TODO: later\nint* p = NULL;\n");
+    createTextFile(projectDir.filePath(QStringLiteral(".opencodescanignore")),
+                   "# fixture\n"
+                   "vendor/\n"
+                   "OCS-RULE-TODO: legacy/**\n");
+
+    opencodescan::DeterministicAnalysisEngine engine;
+    opencodescan::AnalysisRequest request;
+    request.projectRootPath = projectDir.path();
+    const auto result = engine.analyzeProject(request);
+
+    requireEqual(countDiagnostics(result.diagnostics, QStringLiteral("OCS-RULE-RAW-MEMORY"), QStringLiteral("main.cpp")), 0, "NOLINT should hide the raw new diagnostic");
+    requireEqual(countDiagnostics(result.diagnostics, QStringLiteral("OCS-RULE-NULL-LITERAL"), QStringLiteral("main.cpp")), 1, "Only the un-suppressed NULL should remain in main.cpp");
+    requireEqual(countDiagnostics(result.diagnostics, QStringLiteral("OCS-RULE-NULL-LITERAL"), QStringLiteral("vendor/")), 0, "Ignore file directories should hide every rule");
+    requireEqual(countDiagnostics(result.diagnostics, QStringLiteral("OCS-RULE-TODO"), QStringLiteral("legacy/")), 0, "Rule-scoped ignore entries should hide that rule");
+    requireEqual(countDiagnostics(result.diagnostics, QStringLiteral("OCS-RULE-NULL-LITERAL"), QStringLiteral("legacy/")), 1, "Rule-scoped ignore entries should leave other rules visible");
+    requireEqual(result.summary.suppressedDiagnostics, 5, "Summary should count suppressed diagnostics (raw new, directive line NULL, NULL, vendor NULL, legacy TODO)");
+}
+
+
+void testSarifExporterWritesValidStructure() {
+    QTemporaryDir reportDir;
+    require(reportDir.isValid(), "SARIF fixture directory should exist");
+
+    opencodescan::AnalysisResult result;
+    result.projectRootPath = reportDir.path();
+    result.generatedAtUtc = QDateTime::currentDateTimeUtc();
+    result.availableRules = {{QStringLiteral("OCS-RULE-TODO"),
+                              QStringLiteral("TODO / FIXME comments"),
+                              QStringLiteral("Flags TODO comments"),
+                              opencodescan::RuleCategory::Maintainability,
+                              opencodescan::Severity::Info,
+                              true}};
+    result.diagnostics = {{QStringLiteral("OCS-RULE-TODO"),
+                           opencodescan::Severity::Warning,
+                           reportDir.filePath(QStringLiteral("src/my file.cpp")),
+                           12,
+                           3,
+                           QStringLiteral("Found TODO/FIXME marker in source."),
+                           QStringLiteral("Resolve the task.")},
+                          {QStringLiteral("OCS-SCAN"),
+                           opencodescan::Severity::Info,
+                           reportDir.path(),
+                           0,
+                           0,
+                           QStringLiteral("Scan summary."),
+                           QString()}};
+
+    const auto sarifPath = reportDir.filePath(QStringLiteral("report.sarif"));
+    QString errorMessage;
+    require(opencodescan::SarifReportExporter {}.exportReport(result, sarifPath, &errorMessage), "SARIF exporter should succeed");
+
+    QFile sarifFile(sarifPath);
+    require(sarifFile.open(QIODevice::ReadOnly), "SARIF report should be readable");
+    QJsonParseError parseError;
+    const auto document = QJsonDocument::fromJson(sarifFile.readAll(), &parseError);
+    require(parseError.error == QJsonParseError::NoError, "SARIF report should be valid JSON");
+
+    const auto root = document.object();
+    requireEqual(root.value(QStringLiteral("version")).toString(), QStringLiteral("2.1.0"), "SARIF version should be 2.1.0");
+    const auto run = root.value(QStringLiteral("runs")).toArray().at(0).toObject();
+    const auto driver = run.value(QStringLiteral("tool")).toObject().value(QStringLiteral("driver")).toObject();
+    requireEqual(driver.value(QStringLiteral("name")).toString(), QStringLiteral("OpenCodeScan"), "SARIF driver name should be OpenCodeScan");
+
+    const auto rules = driver.value(QStringLiteral("rules")).toArray();
+    requireEqual(rules.size(), 2, "SARIF should list the known rule plus a synthesized scan-level rule");
+
+    const auto results = run.value(QStringLiteral("results")).toArray();
+    requireEqual(results.size(), 2, "SARIF should contain one result per diagnostic");
+
+    const auto first = results.at(0).toObject();
+    requireEqual(first.value(QStringLiteral("ruleId")).toString(), QStringLiteral("OCS-RULE-TODO"), "First result should carry the rule id");
+    requireEqual(first.value(QStringLiteral("level")).toString(), QStringLiteral("warning"), "Warning severity should map to SARIF warning");
+    requireEqual(rules.at(first.value(QStringLiteral("ruleIndex")).toInt()).toObject().value(QStringLiteral("id")).toString(),
+                 QStringLiteral("OCS-RULE-TODO"),
+                 "ruleIndex should point at the matching rule");
+    const auto physical = first.value(QStringLiteral("locations")).toArray().at(0).toObject().value(QStringLiteral("physicalLocation")).toObject();
+    const auto artifact = physical.value(QStringLiteral("artifactLocation")).toObject();
+    requireEqual(artifact.value(QStringLiteral("uri")).toString(), QStringLiteral("src/my%20file.cpp"), "In-root files should use percent-encoded relative URIs");
+    requireEqual(artifact.value(QStringLiteral("uriBaseId")).toString(), QStringLiteral("PROJECTROOT"), "Relative URIs should reference the PROJECTROOT base");
+    const auto region = physical.value(QStringLiteral("region")).toObject();
+    requireEqual(region.value(QStringLiteral("startLine")).toInt(), 12, "Region should carry the start line");
+    requireEqual(region.value(QStringLiteral("startColumn")).toInt(), 3, "Region should carry the start column");
+
+    const auto second = results.at(1).toObject();
+    requireEqual(second.value(QStringLiteral("level")).toString(), QStringLiteral("note"), "Info severity should map to SARIF note");
+    require(!second.contains(QStringLiteral("locations")), "Scan-level diagnostics should not have a file location");
+    require(run.value(QStringLiteral("originalUriBaseIds")).toObject().contains(QStringLiteral("PROJECTROOT")), "SARIF should define the PROJECTROOT base URI");
+}
+
+
 
 } // namespace
 
@@ -305,7 +474,11 @@ int main(int argc, char* argv[]) {
         {"Deterministic analysis engine supports cancellation", testDeterministicAnalysisEngineSupportsCancellation},
         {"Settings service persists phase three settings", testSettingsServicePersistsPhaseThreeSettings},
         {"Report exporters write JSON and HTML", testReportExportersWriteJsonAndHtml},
-        {"Diagnostics table model exposes diagnostic data", testDiagnosticsTableModelExposesDiagnosticData}
+        {"Diagnostics table model exposes diagnostic data", testDiagnosticsTableModelExposesDiagnosticData},
+        {"Inline suppressions honor NOLINT forms", testInlineSuppressionsHonorNolintForms},
+        {"Ignore file matches globs and rule scopes", testIgnoreFileMatchesGlobsAndRuleScopes},
+        {"Engine applies inline and file suppressions", testEngineAppliesInlineAndFileSuppressions},
+        {"SARIF exporter writes valid structure", testSarifExporterWritesValidStructure}
     };
 
     int failures = 0;

@@ -27,6 +27,7 @@
 #include "core/SettingsService.hpp"
 #include "reporting/HtmlReportExporter.hpp"
 #include "reporting/JsonReportExporter.hpp"
+#include "reporting/SarifReportExporter.hpp"
 #include "ui/DiagnosticsTableModel.hpp"
 namespace {
 QString formatDiagnosticDetails(const opencodescan::Diagnostic& diagnostic) {
@@ -48,6 +49,7 @@ QString formatNotes(const QStringList& notes) {
     return QStringLiteral("Scan Notes\n----------\n%1").arg(notes.join(QStringLiteral("\n")));
 }
 } // namespace
+namespace opencodescan {
 MainWindow::MainWindow(opencodescan::SettingsService& settingsService,
                        opencodescan::IAnalysisEngine& analysisEngine,
                        QWidget* parent)
@@ -80,6 +82,8 @@ void MainWindow::setupUi() {
     cancelScanButton_ = new QPushButton(QStringLiteral("Cancel"), configurationGroup);
     exportJsonButton_ = new QPushButton(QStringLiteral("Export JSON"), configurationGroup);
     exportHtmlButton_ = new QPushButton(QStringLiteral("Export HTML"), configurationGroup);
+    exportSarifButton_ = new QPushButton(QStringLiteral("Export SARIF"), configurationGroup);
+    exportSarifButton_->setEnabled(false);
     cancelScanButton_->setEnabled(false);
     exportJsonButton_->setEnabled(false);
     exportHtmlButton_->setEnabled(false);
@@ -103,6 +107,7 @@ void MainWindow::setupUi() {
     configurationLayout->addWidget(cancelScanButton_, 5, 2);
     configurationLayout->addWidget(exportJsonButton_, 6, 1);
     configurationLayout->addWidget(exportHtmlButton_, 6, 2);
+    configurationLayout->addWidget(exportSarifButton_, 7, 1);
     summaryLabel_ = new QLabel(QStringLiteral("Choose a project, select Phase 3 rules, and start a deterministic scan to produce actionable diagnostics."), centralWidget);
     summaryLabel_->setWordWrap(true);
     progressLabel_ = new QLabel(QStringLiteral("Idle"), centralWidget);
@@ -142,6 +147,7 @@ void MainWindow::setupUi() {
     connect(cancelScanButton_, &QPushButton::clicked, this, [this]() { cancelScan(); });
     connect(exportJsonButton_, &QPushButton::clicked, this, [this]() { exportJsonReport(); });
     connect(exportHtmlButton_, &QPushButton::clicked, this, [this]() { exportHtmlReport(); });
+    connect(exportSarifButton_, &QPushButton::clicked, this, [this]() { exportSarifReport(); });
     connect(scanWatcher_, &QFutureWatcher<opencodescan::AnalysisResult>::finished, this, [this]() { handleScanFinished(); });
     connect(diagnosticsView_->selectionModel(),
             &QItemSelectionModel::currentRowChanged,
@@ -232,10 +238,13 @@ void MainWindow::cancelScan() {
     statusBar()->showMessage(QStringLiteral("Cancellation requested"));
 }
 void MainWindow::exportJsonReport() {
-    exportReport(false);
+    exportReport(ReportFormat::Json);
 }
 void MainWindow::exportHtmlReport() {
-    exportReport(true);
+    exportReport(ReportFormat::Html);
+}
+void MainWindow::exportSarifReport() {
+    exportReport(ReportFormat::Sarif);
 }
 void MainWindow::handleScanFinished() {
     scanInProgress_ = false;
@@ -274,6 +283,7 @@ void MainWindow::showAnalysisResult(const opencodescan::AnalysisResult& result) 
     detailsView_->setPlainText(formatNotes(result.notes));
     exportJsonButton_->setEnabled(true);
     exportHtmlButton_->setEnabled(true);
+    exportSarifButton_->setEnabled(true);
     if (diagnosticsModel_->rowCount() > 0) {
         diagnosticsView_->selectRow(0);
         updateDiagnosticDetails(diagnosticsModel_->index(0, 0), {});
@@ -326,26 +336,53 @@ QString MainWindow::availableRulesTooltip() const {
     }
     return entries.join(QStringLiteral("\n"));
 }
-bool MainWindow::exportReport(const bool exportHtml) {
+bool MainWindow::exportReport(const ReportFormat format) {
     if (lastResult_.projectRootPath.isEmpty()) {
         QMessageBox::information(this,
                                  QStringLiteral("No scan results"),
                                  QStringLiteral("Run a scan before exporting a report."));
         return false;
     }
-    const auto defaultExtension = exportHtml ? QStringLiteral("html") : QStringLiteral("json");
-    const auto filter = exportHtml ? QStringLiteral("HTML report (*.html)") : QStringLiteral("JSON report (*.json)");
+    QString defaultExtension;
+    QString filter;
+    QString dialogTitle;
+    switch (format) {
+    case ReportFormat::Json:
+        defaultExtension = QStringLiteral("json");
+        filter = QStringLiteral("JSON report (*.json)");
+        dialogTitle = QStringLiteral("Export JSON report");
+        break;
+    case ReportFormat::Html:
+        defaultExtension = QStringLiteral("html");
+        filter = QStringLiteral("HTML report (*.html)");
+        dialogTitle = QStringLiteral("Export HTML report");
+        break;
+    case ReportFormat::Sarif:
+        defaultExtension = QStringLiteral("sarif");
+        filter = QStringLiteral("SARIF report (*.sarif *.json)");
+        dialogTitle = QStringLiteral("Export SARIF report");
+        break;
+    }
     const auto filePath = QFileDialog::getSaveFileName(this,
-                                                       exportHtml ? QStringLiteral("Export HTML report") : QStringLiteral("Export JSON report"),
+                                                       dialogTitle,
                                                        QDir(lastResult_.projectRootPath).filePath(QStringLiteral("OpenCodeScan-report.%1").arg(defaultExtension)),
                                                        filter);
     if (filePath.isEmpty()) {
         return false;
     }
     QString errorMessage;
-    const bool success = exportHtml
-        ? opencodescan::HtmlReportExporter {}.exportReport(lastResult_, filePath, &errorMessage)
-        : opencodescan::JsonReportExporter {}.exportReport(lastResult_, filePath, &errorMessage);
+    bool success = false;
+    switch (format) {
+    case ReportFormat::Json:
+        success = JsonReportExporter {}.exportReport(lastResult_, filePath, &errorMessage);
+        break;
+    case ReportFormat::Html:
+        success = HtmlReportExporter {}.exportReport(lastResult_, filePath, &errorMessage);
+        break;
+    case ReportFormat::Sarif:
+        success = SarifReportExporter {}.exportReport(lastResult_, filePath, &errorMessage);
+        break;
+    }
     if (!success) {
         QMessageBox::critical(this,
                               QStringLiteral("Export failed"),
@@ -355,3 +392,4 @@ bool MainWindow::exportReport(const bool exportHtml) {
     statusBar()->showMessage(QStringLiteral("Exported report to %1").arg(QDir::cleanPath(filePath)), 5000);
     return true;
 }
+} // namespace opencodescan

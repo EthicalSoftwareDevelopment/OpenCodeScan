@@ -2,11 +2,6 @@
 #include <QFutureWatcher>
 #include <QMainWindow>
 #include "core/Diagnostic.hpp"
-namespace opencodescan {
-class IAnalysisEngine;
-class SettingsService;
-}
-class DiagnosticsTableModel;
 class QLabel;
 class QLineEdit;
 class QProgressBar;
@@ -14,6 +9,10 @@ class QPushButton;
 class QTableView;
 class QTextEdit;
 class QModelIndex;
+namespace opencodescan {
+class IAnalysisEngine;
+class SettingsService;
+class DiagnosticsTableModel;
 class MainWindow final : public QMainWindow {
 public:
     MainWindow(opencodescan::SettingsService& settingsService,
@@ -29,6 +28,7 @@ private:
     void cancelScan();
     void exportJsonReport();
     void exportHtmlReport();
+    void exportSarifReport();
     void handleScanFinished();
     void handleScanProgress(const opencodescan::ScanProgress& progress);
     void showAnalysisResult(const opencodescan::AnalysisResult& result);
@@ -37,7 +37,12 @@ private:
     [[nodiscard]] QStringList parseMultiValue(const QString& text) const;
     [[nodiscard]] QString formatSummaryText(const opencodescan::AnalysisResult& result) const;
     [[nodiscard]] QString availableRulesTooltip() const;
-    bool exportReport(bool exportHtml);
+    enum class ReportFormat {
+        Json,
+        Html,
+        Sarif
+    };
+    bool exportReport(ReportFormat format);
 
     opencodescan::SettingsService& settingsService_;
     opencodescan::IAnalysisEngine& analysisEngine_;
@@ -51,6 +56,7 @@ private:
     QPushButton* cancelScanButton_ {nullptr};
     QPushButton* exportJsonButton_ {nullptr};
     QPushButton* exportHtmlButton_ {nullptr};
+    QPushButton* exportSarifButton_ {nullptr};
     QLabel* summaryLabel_ {nullptr};
     QLabel* progressLabel_ {nullptr};
     QProgressBar* progressBar_ {nullptr};
@@ -62,3 +68,4 @@ private:
     opencodescan::CancelToken cancelToken_;
     bool scanInProgress_ {false};
 };
+} // namespace opencodescan

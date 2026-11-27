@@ -53,6 +53,7 @@ bool JsonReportExporter::exportReport(const AnalysisResult& result,
     summaryObject.insert(QStringLiteral("filesWithoutCompileCommands"), result.summary.filesWithoutCompileCommands);
     summaryObject.insert(QStringLiteral("executedRuleCount"), result.summary.executedRuleCount);
     summaryObject.insert(QStringLiteral("emittedRuleDiagnostics"), result.summary.emittedRuleDiagnostics);
+    summaryObject.insert(QStringLiteral("suppressedDiagnostics"), result.summary.suppressedDiagnostics);
     summaryObject.insert(QStringLiteral("cancelled"), result.summary.cancelled);
     QJsonObject rootObject;
     rootObject.insert(QStringLiteral("projectRootPath"), result.projectRootPath);

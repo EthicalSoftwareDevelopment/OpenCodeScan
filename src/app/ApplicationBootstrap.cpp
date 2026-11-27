@@ -14,7 +14,7 @@ int ApplicationBootstrap::run() {
     opencodescan::Logger::info(QStringLiteral("Starting OpenCodeScan Phase 2 shell."));
     settingsService_ = std::make_unique<opencodescan::SettingsService>();
     analysisEngine_ = std::make_unique<opencodescan::DeterministicAnalysisEngine>();
-    mainWindow_ = std::make_unique<MainWindow>(*settingsService_, *analysisEngine_);
+    mainWindow_ = std::make_unique<opencodescan::MainWindow>(*settingsService_, *analysisEngine_);
     mainWindow_->show();
     return application_.exec();
 }

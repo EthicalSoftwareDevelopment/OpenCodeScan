@@ -123,6 +123,7 @@ struct AnalysisSummary {
     int filesWithoutCompileCommands {0};
     int executedRuleCount {0};
     int emittedRuleDiagnostics {0};
+    int suppressedDiagnostics {0};
     bool cancelled {false};
 };
 struct AnalysisResult {

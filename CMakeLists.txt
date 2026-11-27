@@ -28,6 +28,8 @@ set(OPEN_CODE_SCAN_CORE_SOURCES
         src/analysis/DeterministicAnalysisEngine.cpp
         src/analysis/ProjectFileDiscoverer.hpp
         src/analysis/ProjectFileDiscoverer.cpp
+        src/analysis/Suppressions.hpp
+        src/analysis/Suppressions.cpp
         src/analysis/rules/IRule.hpp
         src/analysis/rules/RuleRegistry.hpp
         src/analysis/rules/RuleRegistry.cpp
@@ -42,6 +44,8 @@ set(OPEN_CODE_SCAN_CORE_SOURCES
         src/reporting/JsonReportExporter.cpp
         src/reporting/HtmlReportExporter.hpp
         src/reporting/HtmlReportExporter.cpp
+        src/reporting/SarifReportExporter.hpp
+        src/reporting/SarifReportExporter.cpp
         src/ui/DiagnosticsTableModel.hpp
         src/ui/DiagnosticsTableModel.cpp
         src/ui/MainWindow.hpp
@@ -53,6 +57,7 @@ target_include_directories(OpenCodeScanCore PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 target_compile_features(OpenCodeScanCore PUBLIC cxx_std_23)
+target_compile_definitions(OpenCodeScanCore PRIVATE OPENCODESCAN_VERSION="${PROJECT_VERSION}")
 target_link_libraries(OpenCodeScanCore PUBLIC
         Qt6::Core
         Qt6::Gui

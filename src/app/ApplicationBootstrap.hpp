@@ -1,10 +1,10 @@
 ﻿#pragma once
 #include <memory>
 class QApplication;
-class MainWindow;
 namespace opencodescan {
 class IAnalysisEngine;
 class SettingsService;
+class MainWindow;
 }
 class ApplicationBootstrap final {
 public:
@@ -15,5 +15,5 @@ private:
     QApplication& application_;
     std::unique_ptr<opencodescan::SettingsService> settingsService_;
     std::unique_ptr<opencodescan::IAnalysisEngine> analysisEngine_;
-    std::unique_ptr<MainWindow> mainWindow_;
+    std::unique_ptr<opencodescan::MainWindow> mainWindow_;
 };

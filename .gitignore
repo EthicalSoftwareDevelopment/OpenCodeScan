@@ -6,3 +6,11 @@
 /.idea/modules.xml
 /.idea/misc.xml
 /.idea/editor.xml
+
+# Build output
+/cmake-build-*/
+/build/
+/out/
+CMakeUserPresets.json
+*.user
+

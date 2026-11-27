@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include <QAbstractTableModel>
 #include "core/Diagnostic.hpp"
+namespace opencodescan {
 class DiagnosticsTableModel final : public QAbstractTableModel {
 public:
     explicit DiagnosticsTableModel(QObject* parent = nullptr);
@@ -15,3 +16,4 @@ public:
 private:
     QVector<opencodescan::Diagnostic> diagnostics_;
 };
+} // namespace opencodescan

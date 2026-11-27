@@ -16,6 +16,7 @@ QColor severityColor(const opencodescan::Severity severity) {
     return QColor(80, 80, 80);
 }
 } // namespace
+namespace opencodescan {
 DiagnosticsTableModel::DiagnosticsTableModel(QObject* parent)
     : QAbstractTableModel(parent) {
 }
@@ -95,3 +96,4 @@ opencodescan::Diagnostic DiagnosticsTableModel::diagnosticAt(const int row) cons
     }
     return diagnostics_.at(row);
 }
+} // namespace opencodescan

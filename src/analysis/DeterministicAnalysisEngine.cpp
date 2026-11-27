@@ -1,4 +1,5 @@
 ﻿#include "analysis/DeterministicAnalysisEngine.hpp"
+#include "analysis/Suppressions.hpp"
 
 #include <QDateTime>
 #include <QDir>
@@ -97,6 +98,7 @@ AnalysisResult DeterministicAnalysisEngine::analyzeProject(const AnalysisRequest
     result.summary.discoveredFileCount = discoveredFiles.size();
 
     const auto enabledRules = ruleRegistry_.enabledRules(result.enabledRuleIds);
+    const auto ignoreFile = IgnoreFile::load(normalizedRootPath, &result.notes);
 
     int filesWithoutCompileCommands = 0;
     int processedFiles = 0;
@@ -152,10 +154,17 @@ AnalysisResult DeterministicAnalysisEngine::analyzeProject(const AnalysisRequest
                        QStringLiteral("Executing enabled rules."));
 
         const auto preparedSourceFile = makePreparedSourceFile(translationUnit, sourceText);
+        const InlineSuppressions inlineSuppressions(preparedSourceFile.sourceLines);
         for (const auto& rule : enabledRules) {
-            const auto diagnostics = rule->run(preparedSourceFile);
-            result.summary.emittedRuleDiagnostics += diagnostics.size();
-            result.diagnostics += diagnostics;
+            for (const auto& diagnostic : rule->run(preparedSourceFile)) {
+                if (ignoreFile.isSuppressed(diagnostic.ruleId, diagnostic.filePath)
+                    || inlineSuppressions.isSuppressed(diagnostic.ruleId, diagnostic.line)) {
+                    ++result.summary.suppressedDiagnostics;
+                    continue;
+                }
+                ++result.summary.emittedRuleDiagnostics;
+                result.diagnostics.push_back(diagnostic);
+            }
         }
 
         ++processedFiles;
@@ -201,6 +210,7 @@ AnalysisResult DeterministicAnalysisEngine::analyzeProject(const AnalysisRequest
     result.notes << QStringLiteral("Prepared %1 translation unit configurations.").arg(result.summary.translationUnitCount);
     result.notes << QStringLiteral("Enabled rules: %1.").arg(result.enabledRuleIds.join(QStringLiteral(", ")));
     result.notes << QStringLiteral("Rule diagnostics emitted: %1.").arg(result.summary.emittedRuleDiagnostics);
+    result.notes << QStringLiteral("Rule diagnostics suppressed: %1.").arg(result.summary.suppressedDiagnostics);
     result.notes << QStringLiteral("Files without compile command coverage: %1.").arg(result.summary.filesWithoutCompileCommands);
 
     reportProgress(progressCallback,
